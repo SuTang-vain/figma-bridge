@@ -18,12 +18,12 @@ export { IMAGE_FORMATS };
 
 export const DESCRIPTION = [
   'Read Figma design data without MCP or the Figma desktop app.',
-  'mode=screens lists pages and frames (smallest output), mode=node returns one node subtree',
+  'mode=screens lists pages and frames (smallest output), mode=node returns node subtrees',
   'as compact text, mode=changed diffs the file against your last call (added/removed/modified),',
   'mode=images renders and downloads node images, mode=variables exports design tokens as CSS',
   'custom properties (Enterprise plans only).',
   'Uses the Figma REST API with FIGMA_API_KEY or ~/.config/figma/api-key; responses are cached',
-  'per file until the file changes. Output is truncated at 50KB/2000 lines.',
+  'per file with a 10-minute freshness window by default. Output is truncated at 50KB/2000 lines.',
 ].join(' ');
 
 export function createFigmaTool({ getScreens, getNode, getImages, getChanged, getVariables, truncate = truncateForTool }) {
@@ -31,19 +31,23 @@ export function createFigmaTool({ getScreens, getNode, getImages, getChanged, ge
     name: 'figma',
     label: 'Figma',
     description: DESCRIPTION,
-    promptSnippet: 'Read Figma designs: list screens, fetch a node subtree, or download rendered images',
+    promptSnippet: 'Read Figma designs: list screens, fetch node subtrees, or download rendered images',
     promptGuidelines: [
-      'Use figma with mode=screens first to see a file\'s pages and frames cheaply, then mode=node for the specific node you need.',
+      'Use figma with mode=screens first to see a file\'s pages and frames cheaply, then batch the specific nodes you need at the same depth in mode=node.',
       'Use figma with mode=changed when you have looked at this file before — the diff is far cheaper than re-reading it.',
       'Use figma with mode=images only for nodes you will actually use, and pass outDir to keep assets inside the project.',
     ],
     parameters: Type.Object({
       mode: Type.Union(MODES.map((mode) => Type.Literal(mode)), {
-        description: 'screens = page/frame outline; node = one simplified subtree; changed = diff against your last call; images = download rendered images; variables = design tokens as CSS custom properties (Enterprise)',
+        description: 'screens = page/frame outline; node = simplified subtrees; changed = diff against your last call; images = download rendered images; variables = design tokens as CSS custom properties (Enterprise)',
       }),
       ref: Type.String({ description: 'Figma file key or a full Figma URL' }),
-      nodeId: Type.Optional(Type.String({ description: 'Node id like "1:4"; defaults to the URL\'s node-id' })),
+      nodeId: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())], {
+        description: 'mode=node: one id, comma-separated ids or an array of ids; defaults to the URL\'s node-id',
+      })),
       depth: Type.Optional(Type.Number({ description: 'Tree depth, 1-3 (default 2)' })),
+      maxAge: Type.Optional(Type.Number({ minimum: 0, description: 'screens/node/changed: metadata TTL in seconds (0 always checks)' })),
+      fresh: Type.Optional(Type.Boolean({ description: 'screens/node/changed: force a metadata check' })),
       fields: Type.Optional(Type.Union(FIELD_PRESETS.map((preset) => Type.Literal(preset)), {
         description: 'Field preset for mode=node (default all); narrower presets save tokens',
       })),
@@ -63,6 +67,11 @@ export function createFigmaTool({ getScreens, getNode, getImages, getChanged, ge
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const cwd = ctx?.cwd || process.cwd();
       const depth = params.depth === undefined ? 2 : assertDepth(params.depth);
+      const cacheOptions = {
+        depth,
+        ...(params.maxAge === undefined ? {} : { maxAge: params.maxAge }),
+        ...(params.fresh === undefined ? {} : { fresh: params.fresh }),
+      };
 
       if (params.mode === 'images') {
         const outDir = resolve(cwd, params.outDir || './figma-assets');
@@ -77,7 +86,7 @@ export function createFigmaTool({ getScreens, getNode, getImages, getChanged, ge
       }
 
       if (params.mode === 'changed') {
-        const text = await getChanged(params.ref, { depth });
+        const text = await getChanged(params.ref, cacheOptions);
         const t = truncate(text);
         return {
           content: [{ type: 'text', text: t.text }],
@@ -95,8 +104,8 @@ export function createFigmaTool({ getScreens, getNode, getImages, getChanged, ge
       }
 
       const figure = params.mode === 'screens'
-        ? await getScreens(params.ref, { depth })
-        : await getNode(params.ref, params.nodeId, { depth, fields: params.fields || 'all' });
+        ? await getScreens(params.ref, cacheOptions)
+        : await getNode(params.ref, params.nodeId, { ...cacheOptions, fields: params.fields || 'all' });
 
       const { text, truncation, fullOutputPath } = truncate(figure);
       return {

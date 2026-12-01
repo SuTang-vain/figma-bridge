@@ -35,6 +35,7 @@ function run(args, { workdir, cache, mode = 'ok', input } = {}) {
       ...process.env,
       FIGMA_API_KEY: 'stub-token',
       FIGMA_BRIDGE_CACHE_DIR: cacheDir,
+      FIGMA_BRIDGE_META_TTL: '600',
       FB_STUB_MODE: mode,
     },
   });
@@ -83,6 +84,19 @@ test('node prints the simplified subtree', () => {
   assert.ok(stdout.includes('[TEXT] #2:1'), stdout);
 });
 
+test('node accepts comma-separated and repeated positional ids in order', () => {
+  const cache = tmp('fb-cli-cache-');
+  const options = ['--depth', '1', '--fields', 'layout+text'];
+  const first = run(['node', 'FixtureKey1', '2:0,1:4', ...options, '2:0'], { cache });
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(first.stdout.match(/\[FRAME\] "[^"]+" #\d+:\d+/g), [
+    '[FRAME] "Second" #2:0', '[FRAME] "Screen" #1:4', '[FRAME] "Second" #2:0',
+  ]);
+  const warm = run(['node', 'FixtureKey1', '1:4', ...options], { cache, mode: 'down' });
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.match(warm.stdout, /cache hit \(checked \d+s ago\)/);
+});
+
 test('images honors -o and writes the rendered file there', () => {
   const cwd = tmp('fb-cli-cwd-');
   const { status, stdout } = run(['images', 'FixtureKey1', '1:4', '-o', 'custom-out'], { workdir: cwd });
@@ -117,9 +131,15 @@ test('a warm cache keeps working when the network is down, marked unverified', (
   assert.equal(first.status, 0, first.stdout);
   assert.ok(!first.stdout.includes('unverified'), first.stdout);
 
-  const offline = run(['screens', 'FixtureKey1'], { cache, mode: 'down' });
-  assert.equal(offline.status, 0, offline.stderr);
-  assert.ok(offline.stdout.includes('(cache hit, unverified)'), offline.stdout);
+  const warm = run(['screens', 'FixtureKey1'], { cache, mode: 'down' });
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.match(warm.stdout, /cache hit \(checked \d+s ago\)/);
+
+  for (const flags of [['--fresh'], ['--max-age', '0']]) {
+    const offline = run(['screens', ...flags, 'FixtureKey1'], { cache, mode: 'down' });
+    assert.equal(offline.status, 0, offline.stderr);
+    assert.match(offline.stdout, /\(cache hit, unverified\)/);
+  }
 });
 
 test('a cold cache with the network down still fails', () => {

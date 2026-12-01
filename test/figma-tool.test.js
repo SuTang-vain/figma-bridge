@@ -33,7 +33,8 @@ test('the parameter schema requires mode+ref and enumerates the documented value
   assert.deepEqual(schema.properties.mode.anyOf.map((v) => v.const), MODES);
   assert.deepEqual(schema.properties.fields.anyOf.map((v) => v.const), FIELD_PRESETS);
   assert.deepEqual(schema.properties.format.anyOf.map((v) => v.const), IMAGE_FORMATS);
-  assert.equal(schema.properties.nodeId.type, 'string');
+  assert.deepEqual(schema.properties.nodeId.anyOf.map((v) => v.type), ['string', 'array']);
+  assert.equal(schema.properties.nodeId.anyOf[1].items.type, 'string');
   assert.equal(schema.properties.depth.type, 'number');
   assert.equal(schema.additionalProperties, undefined);
 });
@@ -52,6 +53,23 @@ test('mode=node defaults depth to 2 and fields to all', async () => {
   assert.deepEqual(calls.node, [['KEY1', '1:4', { depth: 2, fields: 'all' }]]);
   await tool.execute('id', { mode: 'node', ref: 'KEY1', fields: 'layout+text', depth: 1 }, null, null, {});
   assert.deepEqual(calls.node[1], ['KEY1', undefined, { depth: 1, fields: 'layout+text' }]);
+});
+
+test('cached modes forward optional freshness controls', async () => {
+  const { tool, calls } = harness();
+  for (const mode of ['screens', 'node', 'changed']) {
+    await tool.execute('id', { mode, ref: 'KEY1', maxAge: 0, fresh: true });
+    assert.equal(calls[mode][0].at(-1).maxAge, 0);
+    assert.equal(calls[mode][0].at(-1).fresh, true);
+  }
+});
+
+test('mode=node forwards comma-separated strings and arrays of ids', async () => {
+  const { tool, calls } = harness();
+  for (const nodeId of ['1:4,2:0', ['1:4', '2:0']]) {
+    await tool.execute('id', { mode: 'node', ref: 'KEY1', nodeId });
+    assert.deepEqual(calls.node.at(-1), ['KEY1', nodeId, { depth: 2, fields: 'all' }]);
+  }
 });
 
 test('mode=images resolves outDir against the session cwd and reports saved files', async () => {
